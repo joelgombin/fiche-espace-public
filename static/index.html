@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Fiche espace public</title>
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; display: flex; height: 100vh; overflow: hidden; background: #f5f5f5; }
+    #map { flex: 1; }
+    #panel {
+      width: 420px; min-width: 320px; max-width: 480px;
+      display: flex; flex-direction: column;
+      background: #fff; border-left: 1px solid #ddd;
+      overflow: hidden;
+    }
+    #search-bar {
+      padding: 12px; background: #2c3e50; display: flex; gap: 8px; align-items: center;
+    }
+    #search-bar input {
+      flex: 1; padding: 8px 12px; border-radius: 6px; border: none;
+      font-size: 14px; outline: none;
+    }
+    #search-bar button {
+      padding: 8px 14px; background: #3498db; color: white;
+      border: none; border-radius: 6px; cursor: pointer; font-size: 14px;
+    }
+    #search-bar button:hover { background: #2980b9; }
+    #autocomplete {
+      position: absolute; top: 52px; left: 0; right: 70px;
+      background: white; border: 1px solid #ddd; border-radius: 0 0 6px 6px;
+      z-index: 10; max-height: 200px; overflow-y: auto;
+    }
+    #autocomplete div {
+      padding: 8px 12px; cursor: pointer; font-size: 13px;
+    }
+    #autocomplete div:hover { background: #f0f0f0; }
+    #panel-content { flex: 1; overflow-y: auto; padding: 16px; }
+    .placeholder {
+      text-align: center; color: #888; padding: 40px 20px;
+      font-size: 14px; line-height: 1.6;
+    }
+    .fiche-section {
+      margin-bottom: 16px; border-radius: 8px; overflow: hidden;
+      border: 1px solid #e0e0e0;
+    }
+    .fiche-section-header {
+      padding: 10px 14px; font-weight: 600; font-size: 13px;
+      background: #f8f9fa; border-bottom: 1px solid #e0e0e0;
+      display: flex; align-items: center; gap: 8px; color: #333;
+    }
+    .fiche-section-body { padding: 12px 14px; }
+    .badge {
+      font-size: 11px; padding: 2px 7px; border-radius: 10px;
+      font-weight: 600; text-transform: uppercase; letter-spacing: 0.3px;
+    }
+    .badge-haute { background: #d4edda; color: #155724; }
+    .badge-moyenne { background: #fff3cd; color: #856404; }
+    .badge-faible { background: #f8d7da; color: #721c24; }
+    .badge-indicative { background: #d1ecf1; color: #0c5460; }
+    .badge-non-cadastre { background: #ffe0b2; color: #e65100; }
+    .badge-cadastre { background: #c8e6c9; color: #1b5e20; }
+    .value { font-size: 15px; font-weight: 500; color: #1a1a1a; margin-bottom: 4px; }
+    .source { font-size: 12px; color: #666; margin-top: 4px; }
+    .disclaimer {
+      background: #fffde7; border: 1px solid #f9a825;
+      border-radius: 8px; padding: 12px 14px; margin-bottom: 16px;
+    }
+    .disclaimer h4 { font-size: 12px; color: #f57f17; margin-bottom: 8px; text-transform: uppercase; }
+    .disclaimer p { font-size: 12px; color: #555; margin-bottom: 6px; line-height: 1.4; }
+    .raw-section {
+      margin-bottom: 8px; border: 1px solid #e0e0e0; border-radius: 6px; overflow: hidden;
+    }
+    .raw-toggle {
+      padding: 8px 12px; font-size: 12px; cursor: pointer;
+      background: #f8f9fa; display: flex; align-items: center; gap: 6px;
+      font-weight: 500; color: #555;
+    }
+    .raw-toggle:hover { background: #f0f0f0; }
+    .raw-content {
+      display: none; padding: 10px; background: #1e1e1e; color: #d4d4d4;
+      font-size: 11px; overflow-x: auto; max-height: 300px; overflow-y: auto;
+    }
+    .raw-content pre { white-space: pre-wrap; word-break: break-all; }
+    #loading {
+      display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      background: white; padding: 20px 30px; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.15);
+      font-size: 14px; color: #333; z-index: 100;
+    }
+    .spinner {
+      width: 20px; height: 20px; border: 3px solid #ddd; border-top-color: #3498db;
+      border-radius: 50%; animation: spin 0.8s linear infinite; display: inline-block;
+      vertical-align: middle; margin-right: 10px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .error-msg {
+      background: #ffebee; border: 1px solid #ef9a9a;
+      border-radius: 8px; padding: 12px 14px; color: #b71c1c; font-size: 13px;
+    }
+    #regime-banner {
+      padding: 10px 14px; font-size: 13px; font-weight: 600;
+      display: flex; align-items: center; gap: 8px;
+    }
+    .regime-cadastre { background: #e8f5e9; color: #1b5e20; }
+    .regime-non-cadastre { background: #fff3e0; color: #e65100; }
+  </style>
+</head>
+<body>
+
+<div id="map"></div>
+
+<div id="panel">
+  <div id="search-bar" style="position: relative;">
+    <input type="text" id="search-input" placeholder="Saisir une adresse à Marseille…" autocomplete="off">
+    <div id="autocomplete"></div>
+    <button onclick="searchAddress()">↵</button>
+  </div>
+  <div id="panel-content">
+    <div class="placeholder">
+      <strong>Cliquez sur la carte</strong><br>ou saisissez une adresse<br>pour afficher la fiche espace public
+    </div>
+  </div>
+</div>
+
+<div id="loading"><span class="spinner"></span> Interrogation des sources…</div>
+
+<script>
+const map = new maplibregl.Map({
+  container: 'map',
+  style: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+  center: [5.3698, 43.2965],
+  zoom: 13,
+});
+
+map.addControl(new maplibregl.NavigationControl());
+
+let currentMarker = null;
+
+map.on('click', (e) => {
+  const { lng, lat } = e.lngLat;
+  fetchFiche(lng, lat);
+});
+
+// ---------- Géocodage ----------
+let debounceTimer;
+document.getElementById('search-input').addEventListener('input', () => {
+  clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(doAutocomplete, 300);
+});
+document.getElementById('search-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') searchAddress();
+});
+
+async function doAutocomplete() {
+  const q = document.getElementById('search-input').value.trim();
+  if (q.length < 3) { document.getElementById('autocomplete').innerHTML = ''; return; }
+  const data = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`).then(r => r.json()).catch(() => null);
+  const ac = document.getElementById('autocomplete');
+  if (!data || !data.features) { ac.innerHTML = ''; return; }
+  ac.innerHTML = data.features.slice(0, 5).map(f =>
+    `<div onclick="selectAddress(${f.geometry.coordinates[0]}, ${f.geometry.coordinates[1]}, '${f.properties.label.replace(/'/g, "\\'")}')">${f.properties.label}</div>`
+  ).join('');
+}
+
+function selectAddress(lon, lat, label) {
+  document.getElementById('search-input').value = label;
+  document.getElementById('autocomplete').innerHTML = '';
+  map.flyTo({ center: [lon, lat], zoom: 17 });
+  fetchFiche(lon, lat);
+}
+
+function searchAddress() {
+  doAutocomplete().then(() => {
+    const first = document.getElementById('autocomplete').querySelector('div');
+    if (first) first.click();
+  });
+}
+
+// ---------- Fiche ----------
+async function fetchFiche(lon, lat) {
+  document.getElementById('loading').style.display = 'block';
+
+  if (currentMarker) currentMarker.remove();
+  currentMarker = new maplibregl.Marker({ color: '#e74c3c' })
+    .setLngLat([lon, lat])
+    .addTo(map);
+
+  try {
+    const data = await fetch(`/api/espace-public?lon=${lon}&lat=${lat}`).then(r => r.json());
+    renderFiche(data);
+    renderGeometries(data.geometries);
+  } catch (e) {
+    document.getElementById('panel-content').innerHTML =
+      `<div class="error-msg">Erreur : ${e.message}</div>`;
+  } finally {
+    document.getElementById('loading').style.display = 'none';
+  }
+}
+
+function badgeClass(conf) {
+  if (!conf) return '';
+  const c = conf.toUpperCase();
+  if (c === 'HAUTE') return 'badge-haute';
+  if (c === 'MOYENNE') return 'badge-moyenne';
+  if (c === 'FAIBLE') return 'badge-faible';
+  return 'badge-indicative';
+}
+
+function renderFiche(d) {
+  const regime = d.regime;
+  const regimeLabel = regime === 'cadastre' ? '✓ Régime cadastré' : '⚠ Régime non cadastré — domaine public probable';
+  const regimeClass = regime === 'cadastre' ? 'regime-cadastre' : 'regime-non-cadastre';
+
+  let html = `<div id="regime-banner" class="${regimeClass}">${regimeLabel}</div>`;
+
+  // Identité
+  const nom = d.identite?.nom || '(non renseigné)';
+  html += section('🏷 Identité', `
+    <div class="value">${nom}</div>
+    ${d.identite?.source ? `<div class="source">Source : ${d.identite.source}</div>` : ''}
+  `);
+
+  // Nature
+  const nat = d.nature;
+  html += section('🔍 Nature', `
+    <div class="value">${nat?.valeur || '(non déterminée)'}</div>
+    ${nat?.confiance ? `<span class="badge ${badgeClass(nat.confiance)}">${nat.confiance}</span>` : ''}
+    ${nat?.source ? `<div class="source">Source : ${nat.source}</div>` : ''}
+  `);
+
+  // Propriétaire
+  const prop = d.proprietaire;
+  html += section('🏛 Propriétaire', `
+    <div class="value">${prop?.valeur || '(non déterminé)'}</div>
+    ${prop?.confiance ? `<span class="badge ${badgeClass(prop.confiance)}">${prop.confiance}</span>` : ''}
+    ${prop?.source ? `<div class="source">Source : ${prop.source}</div>` : ''}
+  `);
+
+  // Gestionnaire
+  const gest = d.gestionnaire;
+  html += section('⚙ Gestionnaire', `
+    <div class="value">${gest?.valeur || '(non renseigné)'}</div>
+    ${gest?.confiance ? `<span class="badge ${badgeClass(gest.confiance)}">${gest.confiance}</span>` : ''}
+    ${gest?.source ? `<div class="source">Source : ${gest.source}</div>` : ''}
+  `);
+
+  // Disclaimer
+  if (d.disclaimer?.length) {
+    html += `<div class="disclaimer"><h4>⚠ Limites connues</h4>`;
+    d.disclaimer.forEach(msg => { html += `<p>• ${msg}</p>`; });
+    html += `</div>`;
+  }
+
+  // Données brutes
+  html += `<div class="fiche-section"><div class="fiche-section-header">📦 Données brutes</div><div class="fiche-section-body">`;
+  const sources = d.donnees_brutes || {};
+  for (const [key, val] of Object.entries(sources)) {
+    const label = {
+      cadastre: 'Cadastre (API Carto IGN)',
+      dgfip_personnes_morales: 'Personnes morales (DGFiP parquet)',
+      bdtopo_troncon_route: 'BD TOPO — Tronçon de route',
+      bdtopo_zone_activite: 'BD TOPO — Zone d\'activité/intérêt',
+      bdtopo_cimetiere: 'BD TOPO — Cimetière',
+      bdtopo_terrain_sport: 'BD TOPO — Terrain de sport',
+      osm_overpass: 'OpenStreetMap (Overpass)',
+    }[key] || key;
+    const ok = val?.success !== false;
+    const icon = ok ? '✓' : '✗';
+    html += `<div class="raw-section">
+      <div class="raw-toggle" onclick="toggleRaw(this)">
+        <span>${icon}</span> ${label}
+      </div>
+      <div class="raw-content"><pre>${JSON.stringify(val, null, 2)}</pre></div>
+    </div>`;
+  }
+  html += `</div></div>`;
+
+  document.getElementById('panel-content').innerHTML = html;
+}
+
+function section(title, body) {
+  return `<div class="fiche-section">
+    <div class="fiche-section-header">${title}</div>
+    <div class="fiche-section-body">${body}</div>
+  </div>`;
+}
+
+function toggleRaw(el) {
+  const content = el.nextElementSibling;
+  content.style.display = content.style.display === 'block' ? 'none' : 'block';
+}
+
+// ---------- Géométries sur la carte ----------
+function renderGeometries(geos) {
+  if (!geos) return;
+  ['parcelle-layer', 'troncon-layer', 'zone-layer'].forEach(id => {
+    if (map.getLayer(id)) map.removeLayer(id);
+    if (map.getSource(id)) map.removeSource(id);
+  });
+
+  if (geos.parcelle) {
+    map.addSource('parcelle-layer', { type: 'geojson', data: { type: 'Feature', geometry: geos.parcelle } });
+    map.addLayer({ id: 'parcelle-layer', type: 'fill', source: 'parcelle-layer',
+      paint: { 'fill-color': '#27ae60', 'fill-opacity': 0.3, 'fill-outline-color': '#1e8449' } });
+  }
+  if (geos.troncon) {
+    map.addSource('troncon-layer', { type: 'geojson', data: { type: 'Feature', geometry: geos.troncon } });
+    map.addLayer({ id: 'troncon-layer', type: 'line', source: 'troncon-layer',
+      paint: { 'line-color': '#e74c3c', 'line-width': 4, 'line-opacity': 0.8 } });
+  }
+  if (geos.zone) {
+    map.addSource('zone-layer', { type: 'geojson', data: { type: 'Feature', geometry: geos.zone } });
+    map.addLayer({ id: 'zone-layer', type: 'fill', source: 'zone-layer',
+      paint: { 'fill-color': '#8e44ad', 'fill-opacity': 0.2, 'fill-outline-color': '#6c3483' } });
+  }
+}
+</script>
+</body>
+</html>
