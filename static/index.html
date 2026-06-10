@@ -180,6 +180,7 @@ function searchAddress() {
 
 // ---------- Fiche ----------
 async function fetchFiche(lon, lat) {
+  window.location.hash = `lon=${lon.toFixed(6)}&lat=${lat.toFixed(6)}`;
   document.getElementById('loading').style.display = 'block';
 
   if (currentMarker) currentMarker.remove();
@@ -291,6 +292,17 @@ function toggleRaw(el) {
   const content = el.nextElementSibling;
   content.style.display = content.style.display === 'block' ? 'none' : 'block';
 }
+
+// ---------- Restauration depuis l'URL ----------
+map.on('load', () => {
+  const params = Object.fromEntries(new URLSearchParams(window.location.hash.slice(1)));
+  if (params.lon && params.lat) {
+    const lon = parseFloat(params.lon);
+    const lat = parseFloat(params.lat);
+    map.flyTo({ center: [lon, lat], zoom: 17 });
+    fetchFiche(lon, lat);
+  }
+});
 
 // ---------- Géométries sur la carte ----------
 function renderGeometries(geos) {
