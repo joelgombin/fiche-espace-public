@@ -5,6 +5,7 @@ Qualifie un espace public à partir des données ouvertes.
 
 import asyncio
 import json
+import math
 import urllib.parse
 from contextlib import asynccontextmanager
 from typing import Any
@@ -294,6 +295,25 @@ def extract_troncon_info(wfs_result: dict) -> dict | None:
     features_with_admin = [f for f in features if f.get("properties", {}).get("cpx_classement_administratif")]
     feat = features_with_admin[0] if features_with_admin else features[0]
     props = feat.get("properties", {})
+
+    def feat_name(p: dict) -> str | None:
+        return (
+            p.get("nom_voie_ban_gauche")
+            or p.get("nom_voie_ban_droite")
+            or p.get("alias_gauche")
+            or p.get("alias_droite")
+        )
+
+    # Le tronçon classé sélectionné n'a pas toujours de nom BAN ; les segments d'une même
+    # voie partagent le nom → fallback sur le premier segment nommé du lot.
+    nom_voie = feat_name(props)
+    if not nom_voie:
+        for f in features:
+            n = feat_name(f.get("properties", {}))
+            if n:
+                nom_voie = n
+                break
+
     return {
         "nature": props.get("nature"),
         "cl_admin": props.get("cpx_classement_administratif"),
@@ -302,54 +322,164 @@ def extract_troncon_info(wfs_result: dict) -> dict | None:
         "prive": props.get("prive"),
         "importance": props.get("importance"),
         "urbain": props.get("urbain"),
-        "nom_voie": (
-            props.get("nom_voie_ban_gauche")
-            or props.get("nom_voie_ban_droite")
-            or props.get("alias_gauche")
-            or props.get("alias_droite")
-        ),
+        "nom_voie": nom_voie,
         "geometry": feat.get("geometry"),
     }
 
 
-def extract_zone_info(wfs_result: dict) -> dict | None:
-    """
-    Extrait les informations de la zone d'activité ou d'intérêt.
-    Priorise les natures les plus pertinentes pour l'espace public.
-    """
-    if not wfs_result.get("success") or not wfs_result.get("data"):
+# ---------- Géométrie : containment & distance ----------
+
+def _ring_contains(x: float, y: float, ring: list) -> bool:
+    """Ray casting : le point (x=lon, y=lat) est-il dans l'anneau ?"""
+    inside = False
+    n = len(ring)
+    j = n - 1
+    for i in range(n):
+        xi, yi = ring[i][0], ring[i][1]
+        xj, yj = ring[j][0], ring[j][1]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-15) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def _rings_contains(lon: float, lat: float, rings: list) -> bool:
+    """Polygone GeoJSON : anneau extérieur moins les trous."""
+    if not rings:
+        return False
+    if not _ring_contains(lon, lat, rings[0]):
+        return False
+    return not any(_ring_contains(lon, lat, hole) for hole in rings[1:])
+
+
+def point_in_geometry(lon: float, lat: float, geometry: dict | None) -> bool:
+    """Le point est-il à l'intérieur d'un Polygon / MultiPolygon GeoJSON ?"""
+    if not geometry:
+        return False
+    gtype = geometry.get("type")
+    coords = geometry.get("coordinates") or []
+    if gtype == "Polygon":
+        return _rings_contains(lon, lat, coords)
+    if gtype == "MultiPolygon":
+        return any(_rings_contains(lon, lat, poly) for poly in coords)
+    return False
+
+
+def _haversine_m(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
+    R = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlmb = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlmb / 2) ** 2
+    return 2 * R * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _iter_vertices(geometry: dict | None):
+    """Itère tous les sommets (lon, lat) d'une géométrie GeoJSON."""
+    if not geometry:
+        return
+    gtype = geometry.get("type")
+    coords = geometry.get("coordinates") or []
+    if gtype == "Point":
+        yield coords[0], coords[1]
+    elif gtype in ("LineString", "MultiPoint"):
+        for c in coords:
+            yield c[0], c[1]
+    elif gtype in ("Polygon", "MultiLineString"):
+        for ring in coords:
+            for c in ring:
+                yield c[0], c[1]
+    elif gtype == "MultiPolygon":
+        for poly in coords:
+            for ring in poly:
+                for c in ring:
+                    yield c[0], c[1]
+
+
+def approx_distance_m(lon: float, lat: float, geometry: dict | None) -> int | None:
+    """Distance approx. (m) point → géométrie : 0 si à l'intérieur, sinon min vers les sommets."""
+    if geometry is None:
         return None
-    features = wfs_result["data"].get("features", [])
-    if not features:
+    if point_in_geometry(lon, lat, geometry):
+        return 0
+    best = None
+    for x, y in _iter_vertices(geometry):
+        d = _haversine_m(lon, lat, x, y)
+        if best is None or d < best:
+            best = d
+    return round(best) if best is not None else None
+
+
+def polygon_centroid(geometry: dict | None) -> tuple[float, float] | None:
+    """Centroïde approximatif (moyenne de l'anneau extérieur) d'un Polygon / MultiPolygon."""
+    if not geometry:
         return None
+    gtype = geometry.get("type")
+    coords = geometry.get("coordinates") or []
+    ring = None
+    if gtype == "Polygon" and coords:
+        ring = coords[0]
+    elif gtype == "MultiPolygon" and coords and coords[0]:
+        ring = coords[0][0]
+    if not ring:
+        return None
+    return sum(c[0] for c in ring) / len(ring), sum(c[1] for c in ring) / len(ring)
 
-    # Ordre de priorité des natures
-    priority_natures = [
-        "Espace public", "Parc ou jardin", "Cimetière",
-        "Terrain de sport", "Stade", "Hippodrome",
-        "Mairie", "Hôtel de ville", "Collège", "Lycée",
-        "Enseignement primaire", "Enseignement supérieur",
-        "Hôpital", "Caserne", "Établissement pénitentiaire",
-    ]
-    priority_order = {n: i for i, n in enumerate(priority_natures)}
 
-    def sort_key(f: dict) -> int:
-        nature = f.get("properties", {}).get("nature", "")
-        return priority_order.get(nature, 999)
+# ---------- Zones / équipements (polygones BD TOPO) ----------
 
-    features_sorted = sorted(features, key=sort_key)
-    feat = features_sorted[0]
-    props = feat.get("properties", {})
-    return {
-        "nature": props.get("nature"),
-        "toponyme": props.get("toponyme"),
-        "categorie": props.get("categorie"),
-        "all_zones": [
-            {"nature": f.get("properties", {}).get("nature"), "toponyme": f.get("properties", {}).get("toponyme")}
-            for f in features
-        ],
-        "geometry": feat.get("geometry"),
-    }
+_PRIORITY_NATURES = [
+    "Espace public", "Parc ou jardin", "Cimetière",
+    "Terrain de sport", "Stade", "Hippodrome",
+    "Mairie", "Hôtel de ville", "Collège", "Lycée",
+    "Enseignement primaire", "Enseignement supérieur",
+    "Hôpital", "Caserne", "Établissement pénitentiaire",
+]
+_PRIORITY_ORDER = {n: i for i, n in enumerate(_PRIORITY_NATURES)}
+
+
+def zone_priority(nature: str | None) -> int:
+    return _PRIORITY_ORDER.get(nature or "", 999)
+
+
+def collect_equipements(zone_result: dict, cimetiere_result: dict, terrain_result: dict,
+                        lon: float, lat: float) -> list[dict]:
+    """
+    Liste unifiée des zones/équipements (polygones) détectés autour du point, chacun annoté
+    de son containment (le point est-il DEDANS ?) et de sa distance approximative.
+    Trié : objets contenant le point d'abord, puis par priorité de nature, puis par distance.
+    """
+    out: list[dict] = []
+
+    def add(features: list, default_nature: str | None, layer: str):
+        for f in features:
+            props = f.get("properties", {})
+            geom = f.get("geometry")
+            nature = props.get("nature") or default_nature
+            out.append({
+                "nature": nature,
+                "toponyme": props.get("toponyme"),
+                "categorie": props.get("categorie"),
+                "geometry": geom,
+                "source_layer": layer,
+                "contient_point": point_in_geometry(lon, lat, geom),
+                "distance_m": approx_distance_m(lon, lat, geom),
+                "priority": zone_priority(nature),
+            })
+
+    if zone_result.get("success") and zone_result.get("data"):
+        add(zone_result["data"].get("features", []), None, "zone_d_activite_ou_d_interet")
+    if cimetiere_result.get("success") and cimetiere_result.get("data"):
+        add(cimetiere_result["data"].get("features", []), "Cimetière", "cimetiere")
+    if terrain_result.get("success") and terrain_result.get("data"):
+        add(terrain_result["data"].get("features", []), "Terrain de sport", "terrain_de_sport")
+
+    out.sort(key=lambda z: (
+        not z["contient_point"],
+        z["priority"],
+        z["distance_m"] if z["distance_m"] is not None else 1e9,
+    ))
+    return out
 
 
 def extract_osm_info(osm_result: dict) -> list[dict]:
@@ -442,77 +572,67 @@ async def fiche_espace_public(
                     "prefixe": dgfip_prefixe, "section": section, "numero": numero
                 }}
 
-    # --- Construction de la fiche ---
+    # --- Objets candidats au point ---
     troncon_info = extract_troncon_info(troncon_result)
-    zone_info = extract_zone_info(zone_result)
-    osm_infos = extract_osm_info(osm_result)
+    equipements = collect_equipements(zone_result, cimetiere_result, terrain_result, lon, lat)
+    # Zone/équipement contenant RÉELLEMENT le point (containment, pas simple proximité)
+    containing_eq = next((e for e in equipements if e["contient_point"]), None)
 
-    # Cimetière
-    cimetiere_info = None
-    if cimetiere_result.get("success") and cimetiere_result.get("data"):
-        feats = cimetiere_result["data"].get("features", [])
-        if feats:
-            cimetiere_info = feats[0].get("properties", {})
-
-    # Terrain de sport
-    terrain_info = None
-    if terrain_result.get("success") and terrain_result.get("data"):
-        feats = terrain_result["data"].get("features", [])
-        if feats:
-            terrain_info = feats[0].get("properties", {})
-
-    # --- Identité ---
-    nom_voie = None
-    if troncon_info:
-        nom_voie = troncon_info.get("nom_voie")
-    if zone_info and zone_info.get("toponyme"):
-        nom_voie = zone_info["toponyme"]
-    if cimetiere_info and cimetiere_info.get("toponyme"):
-        nom_voie = cimetiere_info["toponyme"]
-
-    # --- Nature ---
-    nature = None
-    nature_source = None
-    nature_confiance = None
-
-    if zone_info and zone_info.get("nature"):
-        nature = zone_info["nature"]
-        nature_source = "BD TOPO zone_d_activite_ou_d_interet"
-        nature_confiance = "HAUTE"
-    elif cimetiere_info:
-        nature = "Cimetière"
-        nature_source = "BD TOPO cimetiere"
-        nature_confiance = "HAUTE"
-    elif terrain_info:
-        nature = "Terrain de sport"
-        nature_source = "BD TOPO terrain_de_sport"
-        nature_confiance = "HAUTE"
-    elif troncon_info:
-        troncon_nature = troncon_info.get("nature", "")
-        if troncon_nature:
-            nature = f"Voirie — {troncon_nature}"
-        else:
-            nature = "Voirie"
-        nature_source = "BD TOPO troncon_de_route"
-        nature_confiance = "HAUTE"
-    elif osm_infos:
-        osm_tags = osm_infos[0].get("tags", {})
-        if osm_tags.get("leisure"):
-            nature = f"OSM: {osm_tags['leisure']}"
-        elif osm_tags.get("landuse"):
-            nature = f"OSM: {osm_tags['landuse']}"
-        elif osm_tags.get("highway"):
-            nature = f"OSM: voirie ({osm_tags['highway']})"
-        nature_source = "OpenStreetMap (Overpass)"
-        nature_confiance = "INDICATIVE"
-
-    # --- Propriétaire ---
-    proprietaire = None
-    proprietaire_source = None
-    proprietaire_confiance = None
-    gestionnaire = None
-
+    # --- Détermination de l'objet principal ---
+    # Un point désigne UN objet, déterminé par containment géométrique :
+    #   cadastré → la parcelle/bâti ; sinon une zone contenant le point ; sinon la voirie.
+    # Les autres objets détectés deviennent du contexte (« à proximité »), pas la réponse.
     if regime == "cadastre":
+        primary_type = "parcelle"
+    elif containing_eq:
+        primary_type = "zone"
+    elif troncon_info:
+        primary_type = "voirie"
+    else:
+        primary_type = "indetermine"
+
+    type_libelles = {
+        "parcelle": "Parcelle / bâti",
+        "zone": "Zone / équipement",
+        "voirie": "Voirie",
+        "indetermine": "Indéterminé",
+    }
+
+    identite_nom = identite_source = None
+    nature = nature_source = nature_confiance = None
+    proprietaire = proprietaire_source = proprietaire_confiance = None
+    gestionnaire = None
+    geom_ref = None
+    used_eq = None  # équipement consommé par l'objet principal (exclu du « à proximité »)
+
+    if primary_type == "parcelle":
+        geom_ref = "parcelle"
+        section = (parcelle or {}).get("section", "")
+        numero = (parcelle or {}).get("numero", "")
+        # Enrichissement : une zone qui contient le point cliqué OU le centroïde de la parcelle
+        # (robuste au décalage géométrique cadastre ↔ BD TOPO : le polygone BD TOPO d'un
+        #  équipement n'épouse pas toujours exactement la parcelle).
+        enrich_eq = containing_eq
+        if enrich_eq is None:
+            cen = polygon_centroid(parcelle_features[0].get("geometry")) if parcelle_features else None
+            if cen is not None:
+                enrich_eq = next(
+                    (e for e in equipements if point_in_geometry(cen[0], cen[1], e.get("geometry"))),
+                    None,
+                )
+        used_eq = enrich_eq
+        if enrich_eq and enrich_eq.get("nature"):
+            nature = enrich_eq["nature"]
+            nature_source = f"BD TOPO {enrich_eq['source_layer']}"
+            nature_confiance = "HAUTE"
+            identite_nom = enrich_eq.get("toponyme") or enrich_eq.get("nature")
+            identite_source = f"BD TOPO {enrich_eq['source_layer']}"
+        else:
+            nature = "Parcelle cadastrée (usage non précisé par le cadastre)"
+            nature_source = "API Carto cadastre (IGN)"
+            identite_nom = f"Parcelle {section} {numero}".strip()
+            identite_source = "API Carto cadastre (IGN)"
+        # Propriétaire : DGFiP personnes morales
         if dgfip_result["records"] and not dgfip_result["records"][0].get("error"):
             rec = dgfip_result["records"][0]
             proprietaire = rec.get("denomination", "N/A")
@@ -528,49 +648,97 @@ async def fiche_espace_public(
             proprietaire = "Propriétaire non répertorié — probablement personne physique (les personnes physiques ne figurent pas dans le fichier DGFiP des personnes morales)"
             proprietaire_source = "Fichiers DGFiP personnes morales (absence = personne physique probable)"
             proprietaire_confiance = "MOYENNE"
-    else:
-        # Régime non cadastré — inférence voirie
-        if troncon_info:
-            infer = infer_proprietaire_voirie(
-                troncon_info.get("cl_admin"),
-                troncon_info.get("prive"),
-                troncon_info.get("gestionnaire"),
-            )
-            proprietaire = infer["proprietaire"]
-            proprietaire_source = infer["source"]
-            proprietaire_confiance = infer["confiance"]
-            gestionnaire = infer.get("gestionnaire")
-        else:
-            proprietaire = "Domaine public probable (point hors parcelle cadastrale, voirie non identifiée)"
-            proprietaire_source = "Inférence (absence de parcelle cadastrale)"
-            proprietaire_confiance = "FAIBLE"
 
-    # Gestionnaire depuis BD TOPO si dispo
-    if troncon_info and troncon_info.get("gestionnaire") and not gestionnaire:
-        gestionnaire = troncon_info["gestionnaire"]
+    elif primary_type == "zone":
+        assert containing_eq is not None  # invariant : primary_type=="zone" ⇒ zone contenante
+        used_eq = containing_eq
+        geom_ref = "zone"
+        nature = containing_eq.get("nature")
+        nature_source = f"BD TOPO {containing_eq['source_layer']}"
+        nature_confiance = "HAUTE"
+        identite_nom = containing_eq.get("toponyme") or containing_eq.get("nature")
+        identite_source = f"BD TOPO {containing_eq['source_layer']}"
+        # Non cadastré + zone → personne publique probable
+        proprietaire = "Personne publique — domaine public probable (commune ou intercommunalité)"
+        proprietaire_source = f"Régime non cadastré + zone « {nature} » (BD TOPO)"
+        proprietaire_confiance = "FAIBLE"
+
+    elif primary_type == "voirie":
+        assert troncon_info is not None  # invariant : primary_type=="voirie" ⇒ tronçon présent
+        geom_ref = "troncon"
+        identite_nom = troncon_info.get("nom_voie")
+        identite_source = "BD TOPO troncon_de_route"
+        troncon_nature = troncon_info.get("nature") or ""
+        nature = f"Voirie — {troncon_nature}" if troncon_nature else "Voirie"
+        nature_source = "BD TOPO troncon_de_route"
+        nature_confiance = "HAUTE"
+        infer = infer_proprietaire_voirie(
+            troncon_info.get("cl_admin"),
+            troncon_info.get("prive"),
+            troncon_info.get("gestionnaire"),
+        )
+        proprietaire = infer["proprietaire"]
+        proprietaire_source = infer["source"]
+        proprietaire_confiance = infer["confiance"]
+        gestionnaire = infer.get("gestionnaire") or troncon_info.get("gestionnaire")
+
+    else:  # indetermine
+        proprietaire = "Indéterminé — aucun objet identifié au point"
+        proprietaire_source = "Aucune source exploitable"
+        proprietaire_confiance = "FAIBLE"
+
+    # --- À proximité : objets détectés mais NON principaux ---
+    a_proximite = []
+    for e in equipements:
+        if e is used_eq:
+            continue  # déjà décrit comme objet principal / enrichissement
+        a_proximite.append({
+            "type": "zone",
+            "type_libelle": "Zone / équipement",
+            "nom": e.get("toponyme") or e.get("nature"),
+            "nature": e.get("nature"),
+            "distance_m": e.get("distance_m"),
+            "contient_point": e.get("contient_point"),
+            "source": f"BD TOPO {e['source_layer']}",
+        })
+    if troncon_info and primary_type != "voirie":
+        troncon_nature = troncon_info.get("nature") or ""
+        a_proximite.append({
+            "type": "voirie",
+            "type_libelle": "Voirie",
+            "nom": troncon_info.get("nom_voie"),
+            "nature": f"Voirie — {troncon_nature}" if troncon_nature else "Voirie",
+            "distance_m": approx_distance_m(lon, lat, troncon_info.get("geometry")),
+            "contient_point": False,
+            "source": "BD TOPO troncon_de_route",
+        })
+    a_proximite.sort(key=lambda o: o["distance_m"] if o["distance_m"] is not None else 1e9)
+
+    # Géométrie de zone à afficher : celle consommée par l'objet principal sinon la plus proche
+    if used_eq:
+        display_zone_geom = used_eq.get("geometry")
+    elif equipements:
+        display_zone_geom = equipements[0].get("geometry")
+    else:
+        display_zone_geom = None
 
     fiche = {
         "coordonnees": {"lon": lon, "lat": lat},
         "regime": regime,
-        "identite": {
-            "nom": nom_voie,
-            "source": "BD TOPO" if nom_voie else None,
+        "objet_principal": {
+            "type": primary_type,
+            "type_libelle": type_libelles[primary_type],
+            "geom_ref": geom_ref,
+            "identite": {"nom": identite_nom, "source": identite_source},
+            "nature": {"valeur": nature, "source": nature_source, "confiance": nature_confiance},
+            "proprietaire": {"valeur": proprietaire, "source": proprietaire_source, "confiance": proprietaire_confiance},
+            "gestionnaire": {
+                "valeur": gestionnaire,
+                "source": "BD TOPO troncon_de_route" if gestionnaire else None,
+                "confiance": "MOYENNE" if gestionnaire else None,
+            },
         },
-        "nature": {
-            "valeur": nature,
-            "source": nature_source,
-            "confiance": nature_confiance,
-        },
-        "proprietaire": {
-            "valeur": proprietaire,
-            "source": proprietaire_source,
-            "confiance": proprietaire_confiance,
-        },
-        "gestionnaire": {
-            "valeur": gestionnaire,
-            "source": "BD TOPO troncon_de_route" if gestionnaire else None,
-            "confiance": "MOYENNE" if gestionnaire else None,
-        },
+        "a_proximite": a_proximite,
         "disclaimer": [
             "La domanialité (domaine public vs domaine privé de la collectivité) n'existe dans aucune source nationale ouverte — 'propriétaire : Commune de X' ne dit pas si le bien relève du domaine public ou du domaine privé de la commune.",
             "Le champ gestionnaire BD TOPO est fiable sur les routes classées, souvent vide ou daté sur la voirie communale (transferts aux métropoles pas toujours répercutés).",
@@ -588,7 +756,7 @@ async def fiche_espace_public(
         "geometries": {
             "parcelle": parcelle_features[0].get("geometry") if parcelle_features else None,
             "troncon": troncon_info.get("geometry") if troncon_info else None,
-            "zone": zone_info.get("geometry") if zone_info else None,
+            "zone": display_zone_geom,
         },
     }
 

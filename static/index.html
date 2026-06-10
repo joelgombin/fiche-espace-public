@@ -105,6 +105,32 @@
     }
     .regime-cadastre { background: #e8f5e9; color: #1b5e20; }
     .regime-non-cadastre { background: #fff3e0; color: #e65100; }
+    /* En-tête objet principal : indique CLAIREMENT ce qui est décrit */
+    .objet-header {
+      padding: 14px; display: flex; flex-direction: column; gap: 6px;
+      border-bottom: 1px solid #eee;
+    }
+    .objet-type-chip {
+      align-self: flex-start; display: inline-flex; align-items: center; gap: 6px;
+      font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
+      padding: 4px 10px; border-radius: 6px;
+    }
+    .objet-voirie { background: #fdecea; color: #c0392b; }
+    .objet-parcelle { background: #e8f5e9; color: #1b5e20; }
+    .objet-zone { background: #f3e5f5; color: #6c3483; }
+    .objet-indetermine { background: #eceff1; color: #546e7a; }
+    .objet-header .nom { font-size: 17px; font-weight: 600; color: #1a1a1a; line-height: 1.3; }
+    .proximite-item {
+      display: flex; align-items: flex-start; gap: 8px;
+      padding: 8px 10px; border: 1px solid #eee; border-radius: 6px; margin-bottom: 6px;
+    }
+    .proximite-item:last-child { margin-bottom: 0; }
+    .proximite-dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; margin-top: 4px; }
+    .dot-voirie { background: #e74c3c; }
+    .dot-zone { background: #8e44ad; }
+    .proximite-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .proximite-item .pnom { font-size: 13px; font-weight: 500; color: #333; }
+    .proximite-item .pmeta { font-size: 11px; color: #888; }
   </style>
 </head>
 <body>
@@ -191,7 +217,7 @@ async function fetchFiche(lon, lat) {
   try {
     const data = await fetch(`/api/espace-public?lon=${lon}&lat=${lat}`).then(r => r.json());
     renderFiche(data);
-    renderGeometries(data.geometries);
+    renderGeometries(data.geometries, data.objet_principal && data.objet_principal.geom_ref);
   } catch (e) {
     document.getElementById('panel-content').innerHTML =
       `<div class="error-msg">Erreur : ${e.message}</div>`;
@@ -209,6 +235,12 @@ function badgeClass(conf) {
   return 'badge-indicative';
 }
 
+function distLabel(p) {
+  if (p.contient_point) return 'au point';
+  if (p.distance_m != null) return `~${p.distance_m} m`;
+  return '';
+}
+
 function renderFiche(d) {
   const regime = d.regime;
   const regimeLabel = regime === 'cadastre' ? '✓ Régime cadastré' : '⚠ Régime non cadastré — domaine public probable';
@@ -216,36 +248,61 @@ function renderFiche(d) {
 
   let html = `<div id="regime-banner" class="${regimeClass}">${regimeLabel}</div>`;
 
-  // Identité
-  const nom = d.identite?.nom || '(non renseigné)';
-  html += section('🏷 Identité', `
-    <div class="value">${nom}</div>
-    ${d.identite?.source ? `<div class="source">Source : ${d.identite.source}</div>` : ''}
-  `);
+  const o = d.objet_principal || {};
+  const typeClass = { voirie: 'objet-voirie', parcelle: 'objet-parcelle', zone: 'objet-zone' }[o.type] || 'objet-indetermine';
+  const typeIcon = { voirie: '🛣', parcelle: '🟩', zone: '🟪' }[o.type] || '❔';
+
+  // En-tête : indique CLAIREMENT le type d'objet décrit (voirie / parcelle / zone)
+  html += `<div class="objet-header">
+    <span class="objet-type-chip ${typeClass}">${typeIcon} ${o.type_libelle || 'Objet'}</span>
+    <span class="nom">${o.identite?.nom || '(non nommé)'}</span>
+    ${o.identite?.source ? `<span class="source">Source : ${o.identite.source}</span>` : ''}
+  </div>`;
 
   // Nature
-  const nat = d.nature;
+  const nat = o.nature || {};
   html += section('🔍 Nature', `
-    <div class="value">${nat?.valeur || '(non déterminée)'}</div>
-    ${nat?.confiance ? `<span class="badge ${badgeClass(nat.confiance)}">${nat.confiance}</span>` : ''}
-    ${nat?.source ? `<div class="source">Source : ${nat.source}</div>` : ''}
+    <div class="value">${nat.valeur || '(non déterminée)'}</div>
+    ${nat.confiance ? `<span class="badge ${badgeClass(nat.confiance)}">${nat.confiance}</span>` : ''}
+    ${nat.source ? `<div class="source">Source : ${nat.source}</div>` : ''}
   `);
 
   // Propriétaire
-  const prop = d.proprietaire;
+  const prop = o.proprietaire || {};
   html += section('🏛 Propriétaire', `
-    <div class="value">${prop?.valeur || '(non déterminé)'}</div>
-    ${prop?.confiance ? `<span class="badge ${badgeClass(prop.confiance)}">${prop.confiance}</span>` : ''}
-    ${prop?.source ? `<div class="source">Source : ${prop.source}</div>` : ''}
+    <div class="value">${prop.valeur || '(non déterminé)'}</div>
+    ${prop.confiance ? `<span class="badge ${badgeClass(prop.confiance)}">${prop.confiance}</span>` : ''}
+    ${prop.source ? `<div class="source">Source : ${prop.source}</div>` : ''}
   `);
 
   // Gestionnaire
-  const gest = d.gestionnaire;
+  const gest = o.gestionnaire || {};
   html += section('⚙ Gestionnaire', `
-    <div class="value">${gest?.valeur || '(non renseigné)'}</div>
-    ${gest?.confiance ? `<span class="badge ${badgeClass(gest.confiance)}">${gest.confiance}</span>` : ''}
-    ${gest?.source ? `<div class="source">Source : ${gest.source}</div>` : ''}
+    <div class="value">${gest.valeur || '(non renseigné)'}</div>
+    ${gest.confiance ? `<span class="badge ${badgeClass(gest.confiance)}">${gest.confiance}</span>` : ''}
+    ${gest.source ? `<div class="source">Source : ${gest.source}</div>` : ''}
   `);
+
+  // À proximité — autres objets détectés (n'alimentent PAS la fiche principale)
+  if (d.a_proximite?.length) {
+    const items = d.a_proximite.map(p => {
+      const dot = p.type === 'voirie' ? 'dot-voirie' : 'dot-zone';
+      const name = p.nom || p.nature || p.type_libelle;
+      // éviter de répéter la nature si elle sert déjà de nom (cas voirie sans nom BAN)
+      const meta = [p.nature !== name ? p.nature : null, distLabel(p)].filter(Boolean).join(' · ');
+      return `<div class="proximite-item">
+        <span class="proximite-dot ${dot}"></span>
+        <span class="proximite-body">
+          <span class="pnom">${name}</span>
+          <span class="pmeta">${meta}</span>
+        </span>
+      </div>`;
+    }).join('');
+    html += `<div class="fiche-section">
+      <div class="fiche-section-header">📍 Autres objets à proximité</div>
+      <div class="fiche-section-body">${items}</div>
+    </div>`;
+  }
 
   // Disclaimer
   if (d.disclaimer?.length) {
@@ -305,7 +362,8 @@ map.on('load', () => {
 });
 
 // ---------- Géométries sur la carte ----------
-function renderGeometries(geos) {
+// L'objet principal (primaryRef) est mis en évidence ; les autres sont estompés (contexte).
+function renderGeometries(geos, primaryRef) {
   if (!geos) return;
   ['parcelle-layer', 'troncon-layer', 'zone-layer'].forEach(id => {
     if (map.getLayer(id)) map.removeLayer(id);
@@ -313,19 +371,22 @@ function renderGeometries(geos) {
   });
 
   if (geos.parcelle) {
+    const on = primaryRef === 'parcelle';
     map.addSource('parcelle-layer', { type: 'geojson', data: { type: 'Feature', geometry: geos.parcelle } });
     map.addLayer({ id: 'parcelle-layer', type: 'fill', source: 'parcelle-layer',
-      paint: { 'fill-color': '#27ae60', 'fill-opacity': 0.3, 'fill-outline-color': '#1e8449' } });
-  }
-  if (geos.troncon) {
-    map.addSource('troncon-layer', { type: 'geojson', data: { type: 'Feature', geometry: geos.troncon } });
-    map.addLayer({ id: 'troncon-layer', type: 'line', source: 'troncon-layer',
-      paint: { 'line-color': '#e74c3c', 'line-width': 4, 'line-opacity': 0.8 } });
+      paint: { 'fill-color': '#27ae60', 'fill-opacity': on ? 0.45 : 0.15, 'fill-outline-color': '#1e8449' } });
   }
   if (geos.zone) {
+    const on = primaryRef === 'zone';
     map.addSource('zone-layer', { type: 'geojson', data: { type: 'Feature', geometry: geos.zone } });
     map.addLayer({ id: 'zone-layer', type: 'fill', source: 'zone-layer',
-      paint: { 'fill-color': '#8e44ad', 'fill-opacity': 0.2, 'fill-outline-color': '#6c3483' } });
+      paint: { 'fill-color': '#8e44ad', 'fill-opacity': on ? 0.35 : 0.12, 'fill-outline-color': '#6c3483' } });
+  }
+  if (geos.troncon) {
+    const on = primaryRef === 'troncon';
+    map.addSource('troncon-layer', { type: 'geojson', data: { type: 'Feature', geometry: geos.troncon } });
+    map.addLayer({ id: 'troncon-layer', type: 'line', source: 'troncon-layer',
+      paint: { 'line-color': '#e74c3c', 'line-width': on ? 6 : 2.5, 'line-opacity': on ? 0.9 : 0.45 } });
   }
 }
 </script>

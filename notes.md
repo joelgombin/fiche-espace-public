@@ -139,3 +139,48 @@ Requêtes sur le parquet France entière (~560MB) prennent 2-7 minutes. **Soluti
 4. **Domanialité non documentée** : Aucune source ne distingue domaine public / domaine privé d'une collectivité. La COMMUNE DE MARSEILLE peut détenir un bien relevant du domaine privé (ex: terrain en réserve foncière).
 
 5. **Temps de réponse API** : Les requêtes WFS BD TOPO prennent 1-3s chacune. Avec 5 requêtes WFS parallèles + cadastre + DGFiP, le temps total est 3-8s par clic. Acceptable pour un POC.
+
+---
+
+## 2026-06-10 (suite) — Refonte « objet principal + contexte »
+
+### Problème identifié
+La première version assemblait la fiche **champ par champ**, chaque champ prenant sa meilleure
+valeur depuis n'importe quelle source. Sur un point non cadastré au bord d'une rue jouxtant une
+école (ex: `#lon=5.373606&lat=43.296957`), on obtenait une chimère : **identité + nature** issues
+de la zone « C.F.A. Futur O Sud » (établissement d'enseignement) mais **propriétaire** issu du
+tronçon de voirie. L'utilisateur ne savait pas si la fiche parlait de la voirie ou du bâti.
+
+Cause aggravante : la zone était captée par un `DWITHIN(30m)` alors que le clic était **hors** du
+polygone.
+
+### Solution
+Un point désigne **un seul objet**, déterminé par **containment géométrique** (point-in-polygon
+calculé côté serveur sur les géométries GeoJSON, pas par simple proximité) :
+
+1. régime cadastré → **parcelle / bâti** (propriétaire DGFiP) ; enrichie par une zone qui contient
+   le point cliqué **ou le centroïde de la parcelle** (robuste au décalage cadastre ↔ BD TOPO).
+2. sinon, zone contenant le point → **zone / équipement**.
+3. sinon, tronçon → **voirie**.
+
+Tous les champs de la fiche décrivent alors le même objet. Les autres objets détectés passent dans
+une section **« À proximité »** avec leur distance approximative (haversine au sommet le plus proche).
+
+### Effets sur les cas de test
+- **Square Stalingrad** : nature passe de « Voirie » (approximative, c'était la rue adjacente) à
+  « Parcelle cadastrée » + propriétaire SNCF — plus honnête.
+- **Parc Borély / DSDEN** : la zone contenant (Borély) ou jouxtant (DSDEN, 9m) reste correctement
+  associée ; propriétaire DGFiP inchangé.
+- **Cas écran (Rue de la Coutellerie)** : objet principal = **Voirie**, le C.F.A. relégué à ~15m.
+
+### Pièges techniques (suite)
+6. **WebGL absent en headless** : le Chromium headless (gstack browse) n'a pas de contexte WebGL,
+   donc `new maplibregl.Map()` lève une exception et `map.on('load')` ne se déclenche jamais. Impossible
+   de vérifier le rendu carte en headless — vérifier la fiche en appelant `renderFiche()` directement.
+7. **`const` top-level invisible à `page.evaluate`** : une `const map` au niveau d'un `<script>`
+   classique n'est pas une propriété de `window` ; un `typeof map` via Playwright renvoie « undefined »
+   même si l'objet existe. Tester via les `function` déclarées (hoistées sur `window`).
+
+### Partage d'URL
+La position cliquée est écrite dans le hash (`#lon=…&lat=…`) et restaurée au chargement, pour
+partager une localisation précise.

@@ -19,26 +19,33 @@ uv run uvicorn app:app --port 8765
 
 ## Architecture
 
+Toutes les sources sont interrogées en parallèle, puis **un seul objet principal** est déterminé
+par *containment géométrique* (le point est-il **dans** le polygone ?), de sorte que tous les champs
+de la fiche (nature, propriétaire, gestionnaire) décrivent **le même objet**. Les autres objets
+détectés sont listés à part, en « À proximité », avec leur distance.
+
 ```
-point (lon, lat)
+point (lon, lat) — sources interrogées en parallèle
 │
-├── 1. API Carto cadastre (IGN) — le point est-il dans une parcelle ?
-│   ├── OUI → régime "cadastré"
-│   │   └── lookup DuckDB → parquet DGFiP personnes morales (dep=13 local)
-│   │       → propriétaire (dénomination + forme juridique) [confiance HAUTE]
-│   └── NON → régime "non cadastré" → domaine public probable
+├── API Carto cadastre (IGN) — parcelle au point ? → régime cadastré / non cadastré
+│   └── si cadastré : lookup DuckDB → parquet DGFiP personnes morales (dep=13 local)
 │
-├── 2. BD TOPO WFS (IGN) — troncon_de_route (50m radius, COUNT=25)
-│   └── cpx_classement_administratif + cpx_gestionnaire + nom_voie_ban_*
-│       → inférence propriétaire voirie [confiance HAUTE/MOYENNE/FAIBLE]
-│
-├── 3. BD TOPO WFS — zone_d_activite_ou_d_interet (30m radius)
-│   └── nature + toponyme (Espace public, Mairie, Collège, Stade…)
-│
-├── 4. BD TOPO WFS — cimetiere, terrain_de_sport (30m radius)
-│
-└── 5. OSM Overpass — leisure, place, highway, operator, owner
+├── BD TOPO WFS — troncon_de_route (50m, COUNT=25)
+├── BD TOPO WFS — zone_d_activite_ou_d_interet (30m) + cimetiere + terrain_de_sport
+└── OSM Overpass (données brutes)
+
+→ Détermination de l'OBJET PRINCIPAL (containment, pas proximité) :
+   1. cadastré            → Parcelle / bâti   (propriétaire DGFiP [HAUTE])
+                            enrichie par une zone contenant le point OU le centroïde parcelle
+   2. zone contient point → Zone / équipement (domaine public probable [FAIBLE])
+   3. sinon tronçon       → Voirie            (propriétaire inféré du classement administratif)
+
+→ Les autres objets (zone à proximité, voirie adjacente…) → section « À proximité » + distance
 ```
+
+L'objet principal est mis en évidence sur la carte (parcelle verte / zone violette / voirie rouge) ;
+les objets « à proximité » sont estompés. La position cliquée est partageable via l'URL
+(`#lon=…&lat=…`).
 
 ## Sources de données
 
@@ -52,14 +59,14 @@ point (lon, lat)
 
 ## Cas de test validés (Marseille)
 
-| Cas | Coordonnées | Résultat |
-|-----|-------------|---------|
-| Square Stalingrad | 5.3803, 43.3025 | SNCF propriétaire (données fiscales, HAUTE) |
-| Parc Borély | 5.383, 43.261 | Commune de Marseille, Espace public (HAUTE) |
-| Rue communale (Canebière) | 5.371, 43.2973 | Non-cadastré, domaine public, Place Victor Gelu |
-| Route départementale | 5.37928, 43.31882 | Département, gestionnaire Bouches-du-Rhône |
-| Équipement État (DSDEN) | 5.3783, 43.3027 | État — DIE propriétaire (HAUTE) |
-| Parcelle privée | 5.382, 43.295 | Propriétaire non répertorié (personne physique probable) |
+| Cas | Coordonnées | Objet principal | Résultat |
+|-----|-------------|-----------------|---------|
+| Square Stalingrad | 5.3803, 43.3025 | Parcelle / bâti | SNCF propriétaire (données fiscales, HAUTE) |
+| Parc Borély | 5.383, 43.261 | Parcelle / bâti | Commune de Marseille, nature « Espace public » (HAUTE) |
+| Rue communale (Canebière) | 5.371, 43.2973 | Zone / équipement | Place Victor Gelu, Espace public, domaine public probable |
+| Route départementale | 5.37928, 43.31882 | Voirie | Boulevard de Plombières, Département, gestionnaire B.-du-Rhône |
+| Équipement État (DSDEN) | 5.3783, 43.3027 | Parcelle / bâti | État — DIE propriétaire (HAUTE) ; DSDEN à ~9m en proximité |
+| Parcelle privée | 5.382, 43.295 | Parcelle / bâti | Propriétaire non répertorié (personne physique probable) |
 
 ## Pièges techniques découverts
 
