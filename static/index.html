@@ -306,15 +306,16 @@ async function doAutocomplete() {
   const ac = document.getElementById('autocomplete');
   if (!data || !data.features) { ac.innerHTML = ''; return; }
   ac.innerHTML = data.features.slice(0, 5).map(f =>
-    `<div onclick="selectAddress(${f.geometry.coordinates[0]}, ${f.geometry.coordinates[1]}, '${f.properties.label.replace(/'/g, "\\'")}')">${f.properties.label}</div>`
+    `<div onclick="selectAddress(${f.geometry.coordinates[0]}, ${f.geometry.coordinates[1]}, '${f.properties.label.replace(/'/g, "\\'")}', '${f.properties.type || ''}')">${f.properties.label}</div>`
   ).join('');
 }
 
-function selectAddress(lon, lat, label) {
+// type BAN : street → on vise la voirie (sinon le point peut tomber sur une parcelle riveraine)
+function selectAddress(lon, lat, label, type) {
   document.getElementById('search-input').value = label;
   document.getElementById('autocomplete').innerHTML = '';
   map.flyTo({ center: [lon, lat], zoom: 17 });
-  fetchFiche(lon, lat);
+  fetchFiche(lon, lat, type === 'street' ? 'voirie' : undefined);
 }
 
 function searchAddress() {

@@ -227,6 +227,13 @@ La barre de recherche est sortie du panneau et **flotte sur la carte** (haut-gau
 sélectionné (`#panel.open` ajouté au premier `fetchFiche`), donc la carte occupe tout l'écran. Un
 bouton `×` ferme le panneau et revient à l'état initial. Toggle cadastre déplacé en bas-gauche.
 
+### Recherche d'une voie → sélectionner la voirie, pas une parcelle riveraine
+La BAN renvoie un point ; à ce point, le containment pouvait sélectionner une parcelle voisine plutôt
+que la voie cherchée (reproduit sur « Rue Grignan » : point BAN tombé sur la parcelle 0B 0257). Fix :
+quand le résultat BAN est de **type `street`**, `selectAddress` force `focus=voirie` → la résolution
+prend le tronçon le plus proche (la voie). No-op sûr quand le point est déjà sur la chaussée. Les
+résultats `housenumber` (adresse précise) gardent la résolution naturelle (le bâti).
+
 ### Sélecteur de fonds de carte (dont orthophotos)
 Le style MapLibre est passé d'un style vectoriel unique (CARTO positron) à un **style raster
 multi-sources** avec 3 fonds commutables par visibilité de couche (pas de `setStyle`, donc les
