@@ -206,6 +206,21 @@ Chaque objet à proximité est cliquable et bascule la fiche dessus. Mécanisme 
   propriétaire vient du DGFiP (ex: C.F.A. Futur O Sud → SCI Marseille City), sinon domaine public.
 - `focus` est répercuté dans le hash d'URL (partage d'une sélection précise).
 
+### Bug : tronçon sélectionné ≠ le plus proche
+Sur `#lon=5.380091&lat=43.252351`, l'app sélectionnait « Avenue joseph vidal » (37 m) au lieu de
+« Impasse du docteur bonfils » (2,5 m). Cause : `extract_troncon_info` choisissait `features[0]`
+(ordre WFS) ou « le premier classé », jamais le plus proche — aucun tri par distance. Comme les 4
+tronçons du lot étaient non classés, il prenait le premier renvoyé par le WFS.
+
+Correctif :
+- distance **point → polyligne** exacte (`geometry_distance_m`, projection équirectangulaire +
+  distance au segment, pas seulement aux sommets) → sélection du tronçon réellement le plus proche.
+- le classement administratif vient du tronçon le plus proche ; s'il est absent mais qu'un segment
+  de **même nom** est classé, on l'adopte (récupère les départementales sans emprunter le classement
+  d'une autre voie). Vérifié : D2 « Boulevard de plombieres » conserve Département + gestionnaire.
+- effet de bord assumé : aux carrefours, c'est la voie géométriquement la plus proche qui gagne
+  (ex: point Coutellerie → « Rue de la République » à 1 m plutôt que Coutellerie à 4 m).
+
 ### État initial épuré (carte plein écran)
 La barre de recherche est sortie du panneau et **flotte sur la carte** (haut-gauche), avec un hint
 « ou cliquez sur la carte ». Le panneau de droite est **masqué** tant qu'aucun point n'est

@@ -282,8 +282,9 @@ def infer_proprietaire_voirie(cl_admin: str | None, prive: bool | None, gestionn
     return result
 
 
-def extract_troncon_info(wfs_result: dict) -> dict | None:
-    """Extrait les informations pertinentes du tronçon le plus proche.
+def extract_troncon_info(wfs_result: dict, lon: float, lat: float) -> dict | None:
+    """Extrait les informations du tronçon de route le plus PROCHE du point (= la route sur
+    laquelle le point se trouve), et non un tronçon classé arbitrairement plus loin.
     Note: BD TOPO WFS v3 utilise cpx_classement_administratif, cpx_gestionnaire,
     nom_voie_ban_gauche — et non cl_admin, gestionnaire, nom_1_gauche."""
     if not wfs_result.get("success") or not wfs_result.get("data"):
@@ -291,10 +292,6 @@ def extract_troncon_info(wfs_result: dict) -> dict | None:
     features = wfs_result["data"].get("features", [])
     if not features:
         return None
-    # Préférer le tronçon avec un classement administratif renseigné
-    features_with_admin = [f for f in features if f.get("properties", {}).get("cpx_classement_administratif")]
-    feat = features_with_admin[0] if features_with_admin else features[0]
-    props = feat.get("properties", {})
 
     def feat_name(p: dict) -> str | None:
         return (
@@ -304,21 +301,44 @@ def extract_troncon_info(wfs_result: dict) -> dict | None:
             or p.get("alias_droite")
         )
 
-    # Le tronçon classé sélectionné n'a pas toujours de nom BAN ; les segments d'une même
-    # voie partagent le nom → fallback sur le premier segment nommé du lot.
+    # Tri par distance réelle point → polyligne : le plus proche = la route au point.
+    def dist(f: dict) -> float:
+        d = geometry_distance_m(lon, lat, f.get("geometry"))
+        return d if d is not None else 1e18
+
+    features_sorted = sorted(features, key=dist)
+    feat = features_sorted[0]
+    props = feat.get("properties", {})
+
+    # Nom : celui du tronçon le plus proche, sinon premier segment nommé (segments d'une même voie).
     nom_voie = feat_name(props)
     if not nom_voie:
-        for f in features:
+        for f in features_sorted:
             n = feat_name(f.get("properties", {}))
             if n:
                 nom_voie = n
                 break
 
+    # Classement administratif : celui du tronçon le plus proche. S'il est absent mais qu'un
+    # segment de MÊME nom porte un classement (fréquent : seuls certains segments sont classés),
+    # on l'adopte — sans jamais emprunter le classement d'une AUTRE voie plus loin.
+    cl_admin = props.get("cpx_classement_administratif")
+    gestionnaire = props.get("cpx_gestionnaire")
+    numero_route = props.get("cpx_numero")
+    if not cl_admin and nom_voie:
+        for f in features_sorted:
+            p = f.get("properties", {})
+            if p.get("cpx_classement_administratif") and feat_name(p) == nom_voie:
+                cl_admin = p.get("cpx_classement_administratif")
+                gestionnaire = gestionnaire or p.get("cpx_gestionnaire")
+                numero_route = numero_route or p.get("cpx_numero")
+                break
+
     return {
         "nature": props.get("nature"),
-        "cl_admin": props.get("cpx_classement_administratif"),
-        "gestionnaire": props.get("cpx_gestionnaire"),
-        "numero_route": props.get("cpx_numero"),
+        "cl_admin": cl_admin,
+        "gestionnaire": gestionnaire,
+        "numero_route": numero_route,
         "prive": props.get("prive"),
         "importance": props.get("importance"),
         "urbain": props.get("urbain"),
@@ -420,6 +440,61 @@ def nearest_vertex(lon: float, lat: float, geometry: dict | None) -> list[float]
         if best_d is None or d < best_d:
             best_d = d
             best = [x, y]
+    return best
+
+
+def _segment_distance_m(plon, plat, alon, alat, blon, blat) -> float:
+    """Distance (m) du point P au segment [A,B], projection équirectangulaire locale."""
+    R = 6371000.0
+    coslat = math.cos(math.radians(plat))
+
+    def xy(lon, lat):
+        return (math.radians(lon) * coslat * R, math.radians(lat) * R)
+
+    px, py = xy(plon, plat)
+    ax, ay = xy(alon, alat)
+    bx, by = xy(blon, blat)
+    dx, dy = bx - ax, by - ay
+    seg2 = dx * dx + dy * dy
+    if seg2 == 0:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / seg2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def geometry_distance_m(lon: float, lat: float, geometry: dict | None) -> float | None:
+    """Distance (m) point → géométrie, exacte au segment près (0 si à l'intérieur d'un polygone).
+    Contrairement à approx_distance_m (sommets seulement), gère un point proche d'un long segment."""
+    if not geometry:
+        return None
+    if point_in_geometry(lon, lat, geometry):
+        return 0.0
+    gtype = geometry.get("type")
+    coords = geometry.get("coordinates") or []
+    best = None
+
+    def consider(line):
+        nonlocal best
+        for i in range(len(line) - 1):
+            a, b = line[i], line[i + 1]
+            d = _segment_distance_m(lon, lat, a[0], a[1], b[0], b[1])
+            if best is None or d < best:
+                best = d
+
+    if gtype == "LineString":
+        consider(coords)
+    elif gtype == "MultiLineString":
+        for line in coords:
+            consider(line)
+    elif gtype == "Polygon":
+        for ring in coords:
+            consider(ring)
+    elif gtype == "MultiPolygon":
+        for poly in coords:
+            for ring in poly:
+                consider(ring)
+    elif gtype == "Point" and coords:
+        best = _haversine_m(lon, lat, coords[0], coords[1])
     return best
 
 
@@ -588,7 +663,7 @@ async def fiche_espace_public(
                 }}
 
     # --- Objets candidats au point ---
-    troncon_info = extract_troncon_info(troncon_result)
+    troncon_info = extract_troncon_info(troncon_result, lon, lat)
     equipements = collect_equipements(zone_result, cimetiere_result, terrain_result, lon, lat)
     # Zone/équipement contenant RÉELLEMENT le point (containment, pas simple proximité)
     containing_eq = next((e for e in equipements if e["contient_point"]), None)
@@ -754,7 +829,8 @@ async def fiche_espace_public(
             "type_libelle": "Voirie",
             "nom": troncon_info.get("nom_voie"),
             "nature": f"Voirie — {troncon_nature}" if troncon_nature else "Voirie",
-            "distance_m": approx_distance_m(lon, lat, troncon_info.get("geometry")),
+            "distance_m": (lambda d: round(d) if d is not None else None)(
+                geometry_distance_m(lon, lat, troncon_info.get("geometry"))),
             "contient_point": False,
             "source": "BD TOPO troncon_de_route",
             "point": nearest_vertex(lon, lat, troncon_info.get("geometry")) or [lon, lat],
