@@ -56,6 +56,10 @@ la fiche dessus (paramètre `focus` qui force le type d'objet principal + point 
 quitté reste listé pour revenir. Le propriétaire d'une zone est régime-aware (DGFiP si la zone repose
 sur une parcelle cadastrée, sinon domaine public probable).
 
+**Fonds de carte** : sélecteur Plan clair (CARTO Positron) / Plan IGN / Photo aérienne (orthophotos
+IGN), tous en raster WMTS. Le parcellaire cadastral se superpose à n'importe quel fond — l'ortho +
+cadastre montre les parcelles sur le bâti réel.
+
 ## Sources de données
 
 | Source | Usage | Licence |

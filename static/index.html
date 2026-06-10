@@ -156,13 +156,22 @@
     .proximite-go { flex: 0 0 auto; color: #b0b8c4; font-size: 16px; align-self: center; }
     .proximite-item:hover .proximite-go { color: #3498db; }
     /* Toggle overlay parcellaire cadastral (coin haut-gauche de la carte) */
-    #cadastre-toggle {
+    /* Bloc de contrôles carte (fonds + cadastre), bas-gauche */
+    #map-controls {
       position: absolute; bottom: 24px; left: 12px; z-index: 5;
-      background: rgba(255,255,255,0.95); border: 1px solid #ddd; border-radius: 6px;
-      padding: 7px 11px; box-shadow: 0 1px 4px rgba(0,0,0,0.15);
+      background: rgba(255,255,255,0.95); border: 1px solid #ddd; border-radius: 8px;
+      padding: 8px; box-shadow: 0 1px 6px rgba(0,0,0,0.18);
       font-size: 12px; color: #333; user-select: none;
+      display: flex; flex-direction: column; gap: 8px;
     }
-    #cadastre-toggle label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+    #basemap-switcher { display: flex; gap: 4px; }
+    .bm-btn {
+      padding: 5px 9px; border: 1px solid #ccc; background: #fff; border-radius: 5px;
+      cursor: pointer; font-size: 12px; color: #444; white-space: nowrap;
+    }
+    .bm-btn:hover { background: #eef3f9; }
+    .bm-btn.active { background: #3498db; color: #fff; border-color: #3498db; }
+    #cadastre-toggle { display: flex; align-items: center; gap: 7px; cursor: pointer; }
     #cadastre-toggle .swatch {
       width: 13px; height: 13px; border-radius: 2px; flex: 0 0 auto;
       background: rgba(230,126,34,0.18); border: 1.5px solid #e67e22;
@@ -182,8 +191,13 @@
   <div id="search-hint">ou cliquez sur la carte</div>
 </div>
 
-<div id="cadastre-toggle">
-  <label>
+<div id="map-controls">
+  <div id="basemap-switcher">
+    <button class="bm-btn active" data-bm="positron">Plan clair</button>
+    <button class="bm-btn" data-bm="planign">Plan IGN</button>
+    <button class="bm-btn" data-bm="ortho">Photo aérienne</button>
+  </div>
+  <label id="cadastre-toggle">
     <input type="checkbox" id="cadastre-cb" checked>
     <span class="swatch"></span>
     Parcellaire cadastral
@@ -198,14 +212,47 @@
 <div id="loading"><span class="spinner"></span> Interrogation des sources…</div>
 
 <script>
+// Fonds de carte raster commutables. WMTS IGN = même schéma {z}/{x}/{y} (TILEMATRIXSET=PM).
+const ignWmts = (layer, fmt) =>
+  'https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=' + layer +
+  '&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=' + fmt;
+
 const map = new maplibregl.Map({
   container: 'map',
-  style: 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json',
+  style: {
+    version: 8,
+    sources: {
+      positron: { type: 'raster', tileSize: 256, maxzoom: 20,
+        tiles: ['https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png'],
+        attribution: '© OpenStreetMap, © CARTO' },
+      planign: { type: 'raster', tileSize: 256, maxzoom: 18,
+        tiles: [ignWmts('GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2', 'image/png')],
+        attribution: '© IGN / Géoplateforme' },
+      ortho: { type: 'raster', tileSize: 256, maxzoom: 20,
+        tiles: [ignWmts('ORTHOIMAGERY.ORTHOPHOTOS', 'image/jpeg')],
+        attribution: '© IGN / Géoplateforme' },
+    },
+    layers: [
+      { id: 'bm-positron', type: 'raster', source: 'positron' },
+      { id: 'bm-planign', type: 'raster', source: 'planign', layout: { visibility: 'none' } },
+      { id: 'bm-ortho', type: 'raster', source: 'ortho', layout: { visibility: 'none' } },
+    ],
+  },
   center: [5.3698, 43.2965],
   zoom: 13,
 });
 
 map.addControl(new maplibregl.NavigationControl());
+
+// Sélecteur de fond de carte
+const BM_LAYERS = { positron: 'bm-positron', planign: 'bm-planign', ortho: 'bm-ortho' };
+function setBasemap(bm) {
+  Object.entries(BM_LAYERS).forEach(([id, layer]) => {
+    if (map.getLayer(layer)) map.setLayoutProperty(layer, 'visibility', id === bm ? 'visible' : 'none');
+  });
+  document.querySelectorAll('.bm-btn').forEach(b => b.classList.toggle('active', b.dataset.bm === bm));
+}
+document.querySelectorAll('.bm-btn').forEach(b => b.addEventListener('click', () => setBasemap(b.dataset.bm)));
 
 let currentMarker = null;
 

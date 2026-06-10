@@ -226,3 +226,13 @@ La barre de recherche est sortie du panneau et **flotte sur la carte** (haut-gau
 « ou cliquez sur la carte ». Le panneau de droite est **masqué** tant qu'aucun point n'est
 sélectionné (`#panel.open` ajouté au premier `fetchFiche`), donc la carte occupe tout l'écran. Un
 bouton `×` ferme le panneau et revient à l'état initial. Toggle cadastre déplacé en bas-gauche.
+
+### Sélecteur de fonds de carte (dont orthophotos)
+Le style MapLibre est passé d'un style vectoriel unique (CARTO positron) à un **style raster
+multi-sources** avec 3 fonds commutables par visibilité de couche (pas de `setStyle`, donc les
+overlays cadastre/surbrillances restent en place) :
+- Plan clair : CARTO `light_all` (raster).
+- Plan IGN : WMTS `GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2` (PNG).
+- Photo aérienne : WMTS `ORTHOIMAGERY.ORTHOPHOTOS` (JPEG).
+Boutons regroupés avec le toggle cadastre dans un bloc `#map-controls` bas-gauche. Le parcellaire se
+superpose à tous les fonds ; ortho + cadastre = parcelles sur le bâti réel.
