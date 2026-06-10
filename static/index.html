@@ -131,11 +131,31 @@
     .proximite-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .proximite-item .pnom { font-size: 13px; font-weight: 500; color: #333; }
     .proximite-item .pmeta { font-size: 11px; color: #888; }
+    /* Toggle overlay parcellaire cadastral (coin haut-gauche de la carte) */
+    #cadastre-toggle {
+      position: absolute; top: 10px; left: 10px; z-index: 5;
+      background: rgba(255,255,255,0.95); border: 1px solid #ddd; border-radius: 6px;
+      padding: 7px 11px; box-shadow: 0 1px 4px rgba(0,0,0,0.15);
+      font-size: 12px; color: #333; user-select: none;
+    }
+    #cadastre-toggle label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+    #cadastre-toggle .swatch {
+      width: 13px; height: 13px; border-radius: 2px; flex: 0 0 auto;
+      background: rgba(230,126,34,0.18); border: 1.5px solid #e67e22;
+    }
   </style>
 </head>
 <body>
 
 <div id="map"></div>
+
+<div id="cadastre-toggle">
+  <label>
+    <input type="checkbox" id="cadastre-cb" checked>
+    <span class="swatch"></span>
+    Parcellaire cadastral
+  </label>
+</div>
 
 <div id="panel">
   <div id="search-bar" style="position: relative;">
@@ -167,6 +187,34 @@ let currentMarker = null;
 map.on('click', (e) => {
   const { lng, lat } = e.lngLat;
   fetchFiche(lng, lat);
+});
+
+// ---------- Overlay parcellaire cadastral (IGN Parcellaire Express, WMTS) ----------
+// Rend visibles toutes les limites cadastrales : le « plein » est cadastré,
+// le « creux » (voirie, places) relève du domaine public non cadastré.
+map.on('load', () => {
+  map.addSource('cadastre-wmts', {
+    type: 'raster',
+    tiles: ['https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0' +
+            '&LAYER=CADASTRALPARCELS.PARCELLAIRE_EXPRESS&STYLE=normal&TILEMATRIXSET=PM' +
+            '&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/png'],
+    tileSize: 256,
+    minzoom: 12,
+    maxzoom: 19,
+    attribution: 'Parcellaire Express (PCI) © IGN/DGFiP',
+  });
+  // Inséré juste au-dessus du fond ; les surbrillances (ajoutées au clic) restent au-dessus.
+  map.addLayer({
+    id: 'cadastre-wmts',
+    type: 'raster',
+    source: 'cadastre-wmts',
+    paint: { 'raster-opacity': 0.85 },
+  });
+});
+
+document.getElementById('cadastre-cb').addEventListener('change', (e) => {
+  if (!map.getLayer('cadastre-wmts')) return;
+  map.setLayoutProperty('cadastre-wmts', 'visibility', e.target.checked ? 'visible' : 'none');
 });
 
 // ---------- Géocodage ----------

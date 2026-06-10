@@ -47,6 +47,10 @@ L'objet principal est mis en évidence sur la carte (parcelle verte / zone viole
 les objets « à proximité » sont estompés. La position cliquée est partageable via l'URL
 (`#lon=…&lat=…`).
 
+**Overlay parcellaire** : les limites cadastrales (IGN Parcellaire Express, WMTS) sont affichées en
+fond (toggle en haut à gauche). Le « plein » (maillage de parcelles) est cadastré ; le « creux »
+(voirie, places) relève du domaine public non cadastré — utile pour interpréter le régime d'un point.
+
 ## Sources de données
 
 | Source | Usage | Licence |

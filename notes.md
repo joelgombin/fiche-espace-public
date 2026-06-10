@@ -184,3 +184,10 @@ une section **« À proximité »** avec leur distance approximative (haversine 
 ### Partage d'URL
 La position cliquée est écrite dans le hash (`#lon=…&lat=…`) et restaurée au chargement, pour
 partager une localisation précise.
+
+### Overlay parcellaire cadastral
+Ajout d'un fond WMTS IGN `CADASTRALPARCELS.PARCELLAIRE_EXPRESS` (`TILEMATRIXSET=PM` = Web Mercator,
+compatible schéma `{z}/{x}/{y}` MapLibre), opacité 0.85, toggle en haut à gauche. Rend visible le
+maillage cadastral : le « creux » entre parcelles = domaine public non cadastré. Tuiles
+semi-transparentes (alpha moyen ~72/255) : lignes de parcelle opaques, léger lavis ocre sur le bâti.
+Vérifié par compositing tuile cadastre + tuile positron (WebGL indisponible en headless browse).
