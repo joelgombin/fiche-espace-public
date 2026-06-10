@@ -191,3 +191,17 @@ compatible schéma `{z}/{x}/{y}` MapLibre), opacité 0.85, toggle en haut à gau
 maillage cadastral : le « creux » entre parcelles = domaine public non cadastré. Tuiles
 semi-transparentes (alpha moyen ~72/255) : lignes de parcelle opaques, léger lavis ocre sur le bâti.
 Vérifié par compositing tuile cadastre + tuile positron (WebGL indisponible en headless browse).
+
+### Objets « à proximité » cliquables (changement de sélection)
+Chaque objet à proximité est cliquable et bascule la fiche dessus. Mécanisme :
+- Chaque entrée porte un **point représentatif** (`point`) : sommet de tronçon le plus proche pour la
+  voirie, centroïde du polygone pour la zone/parcelle.
+- Le clic relance `/api/espace-public?lon&lat&focus=<type>` à ce point. Le **paramètre `focus`**
+  force le type d'objet principal — nécessaire car le seul point représentatif ne suffit pas (ex:
+  sur le Parc Borély, le sommet de voirie le plus proche tombe **dans** la grande parcelle → sans
+  `focus`, la résolution reste « parcelle »).
+- L'objet précédemment principal (et la parcelle quand on regarde une voirie/zone sur sol cadastré)
+  est ajouté à « À proximité » → navigation aller-retour possible.
+- Branche zone rendue **régime-aware** : si la zone repose sur une parcelle cadastrée, le
+  propriétaire vient du DGFiP (ex: C.F.A. Futur O Sud → SCI Marseille City), sinon domaine public.
+- `focus` est répercuté dans le hash d'URL (partage d'une sélection précise).

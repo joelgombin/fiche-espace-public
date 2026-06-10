@@ -410,6 +410,19 @@ def approx_distance_m(lon: float, lat: float, geometry: dict | None) -> int | No
     return round(best) if best is not None else None
 
 
+def nearest_vertex(lon: float, lat: float, geometry: dict | None) -> list[float] | None:
+    """Sommet [lon, lat] de la géométrie le plus proche du point — sert de point représentatif
+    cliquable (sur une voirie, retombe sur l'axe de la route → régime non cadastré)."""
+    best = None
+    best_d = None
+    for x, y in _iter_vertices(geometry):
+        d = _haversine_m(lon, lat, x, y)
+        if best_d is None or d < best_d:
+            best_d = d
+            best = [x, y]
+    return best
+
+
 def polygon_centroid(geometry: dict | None) -> tuple[float, float] | None:
     """Centroïde approximatif (moyenne de l'anneau extérieur) d'un Polygon / MultiPolygon."""
     if not geometry:
@@ -511,10 +524,12 @@ def extract_osm_info(osm_result: dict) -> list[dict]:
 async def fiche_espace_public(
     lon: float = Query(..., description="Longitude (WGS84)"),
     lat: float = Query(..., description="Latitude (WGS84)"),
+    focus: str | None = Query(None, description="Force l'objet principal: voirie | zone | parcelle"),
 ):
     """
     Retourne la fiche espace public pour le point (lon, lat).
     Résolution en cascade : cadastre → DGFiP → BD TOPO → OSM.
+    `focus` force le type d'objet principal (sélection d'un objet « à proximité »).
     """
     # Lancer les requêtes en parallèle (sauf DGFiP qui dépend du cadastre)
     cadastre_task = asyncio.create_task(get_cadastre_parcelle(lon, lat))
@@ -591,6 +606,18 @@ async def fiche_espace_public(
     else:
         primary_type = "indetermine"
 
+    # Override explicite via `focus` (clic sur un objet « à proximité ») : force le type
+    # d'objet principal si l'objet correspondant existe bien à ce point.
+    # Pour une zone, on prend celle qui contient le point (le clic vise son centroïde) sinon
+    # la plus proche.
+    focused_eq = containing_eq or (equipements[0] if equipements else None)
+    if focus == "voirie" and troncon_info:
+        primary_type = "voirie"
+    elif focus == "zone" and focused_eq:
+        primary_type = "zone"
+    elif focus == "parcelle" and regime == "cadastre":
+        primary_type = "parcelle"
+
     type_libelles = {
         "parcelle": "Parcelle / bâti",
         "zone": "Zone / équipement",
@@ -650,18 +677,33 @@ async def fiche_espace_public(
             proprietaire_confiance = "MOYENNE"
 
     elif primary_type == "zone":
-        assert containing_eq is not None  # invariant : primary_type=="zone" ⇒ zone contenante
-        used_eq = containing_eq
+        # zone contenant le point (cas naturel) ou zone visée via focus
+        zone_eq = containing_eq or focused_eq
+        assert zone_eq is not None  # garanti par la détermination/override de primary_type
+        used_eq = zone_eq
         geom_ref = "zone"
-        nature = containing_eq.get("nature")
-        nature_source = f"BD TOPO {containing_eq['source_layer']}"
+        nature = zone_eq.get("nature")
+        nature_source = f"BD TOPO {zone_eq['source_layer']}"
         nature_confiance = "HAUTE"
-        identite_nom = containing_eq.get("toponyme") or containing_eq.get("nature")
-        identite_source = f"BD TOPO {containing_eq['source_layer']}"
-        # Non cadastré + zone → personne publique probable
-        proprietaire = "Personne publique — domaine public probable (commune ou intercommunalité)"
-        proprietaire_source = f"Régime non cadastré + zone « {nature} » (BD TOPO)"
-        proprietaire_confiance = "FAIBLE"
+        identite_nom = zone_eq.get("toponyme") or zone_eq.get("nature")
+        identite_source = f"BD TOPO {zone_eq['source_layer']}"
+        # Propriétaire selon le régime du sol au point : si la zone repose sur une parcelle
+        # cadastrée → DGFiP (le propriétaire de la parcelle) ; sinon domaine public probable.
+        if regime == "cadastre" and dgfip_result["records"] and not dgfip_result["records"][0].get("error"):
+            rec = dgfip_result["records"][0]
+            proprietaire = rec.get("denomination", "N/A")
+            forme_juridique = rec.get("forme_juridique_libelle", "")
+            droit = rec.get("code_droit_libelle", "")
+            if forme_juridique:
+                proprietaire += f" ({forme_juridique})"
+            if droit:
+                proprietaire += f" — {droit}"
+            proprietaire_source = "Fichiers DGFiP personnes morales (données fiscales)"
+            proprietaire_confiance = "HAUTE"
+        else:
+            proprietaire = "Personne publique — domaine public probable (commune ou intercommunalité)"
+            proprietaire_source = f"Régime non cadastré + zone « {nature} » (BD TOPO)"
+            proprietaire_confiance = "FAIBLE"
 
     elif primary_type == "voirie":
         assert troncon_info is not None  # invariant : primary_type=="voirie" ⇒ tronçon présent
@@ -688,10 +730,13 @@ async def fiche_espace_public(
         proprietaire_confiance = "FAIBLE"
 
     # --- À proximité : objets détectés mais NON principaux ---
+    # Chaque entrée porte un point représentatif cliquable : cliquer dessus relance la résolution
+    # à ce point, et le containment fait de l'objet visé le nouvel objet principal.
     a_proximite = []
     for e in equipements:
         if e is used_eq:
             continue  # déjà décrit comme objet principal / enrichissement
+        centroid = polygon_centroid(e.get("geometry"))
         a_proximite.append({
             "type": "zone",
             "type_libelle": "Zone / équipement",
@@ -700,6 +745,7 @@ async def fiche_espace_public(
             "distance_m": e.get("distance_m"),
             "contient_point": e.get("contient_point"),
             "source": f"BD TOPO {e['source_layer']}",
+            "point": list(centroid) if centroid else [lon, lat],
         })
     if troncon_info and primary_type != "voirie":
         troncon_nature = troncon_info.get("nature") or ""
@@ -711,6 +757,26 @@ async def fiche_espace_public(
             "distance_m": approx_distance_m(lon, lat, troncon_info.get("geometry")),
             "contient_point": False,
             "source": "BD TOPO troncon_de_route",
+            "point": nearest_vertex(lon, lat, troncon_info.get("geometry")) or [lon, lat],
+        })
+    # Parcelle non principale (point cadastré mais focus voirie/zone) → cliquable pour y revenir
+    if regime == "cadastre" and primary_type != "parcelle" and parcelle_features:
+        pgeom = parcelle_features[0].get("geometry")
+        pcen = polygon_centroid(pgeom)
+        psec = (parcelle or {}).get("section", "")
+        pnum = (parcelle or {}).get("numero", "")
+        powner = None
+        if dgfip_result["records"] and not dgfip_result["records"][0].get("error"):
+            powner = dgfip_result["records"][0].get("denomination")
+        a_proximite.append({
+            "type": "parcelle",
+            "type_libelle": "Parcelle / bâti",
+            "nom": powner or f"Parcelle {psec} {pnum}".strip(),
+            "nature": "Parcelle cadastrée",
+            "distance_m": 0,
+            "contient_point": True,
+            "source": "API Carto cadastre (IGN)",
+            "point": list(pcen) if pcen else [lon, lat],
         })
     a_proximite.sort(key=lambda o: o["distance_m"] if o["distance_m"] is not None else 1e9)
 

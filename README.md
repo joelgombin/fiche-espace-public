@@ -51,6 +51,11 @@ les objets « à proximité » sont estompés. La position cliquée est partagea
 fond (toggle en haut à gauche). Le « plein » (maillage de parcelles) est cadastré ; le « creux »
 (voirie, places) relève du domaine public non cadastré — utile pour interpréter le régime d'un point.
 
+**Objets à proximité cliquables** : chaque objet listé en « À proximité » est cliquable et bascule
+la fiche dessus (paramètre `focus` qui force le type d'objet principal + point représentatif). L'objet
+quitté reste listé pour revenir. Le propriétaire d'une zone est régime-aware (DGFiP si la zone repose
+sur une parcelle cadastrée, sinon domaine public probable).
+
 ## Sources de données
 
 | Source | Usage | Licence |

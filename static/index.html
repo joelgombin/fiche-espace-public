@@ -123,14 +123,19 @@
     .proximite-item {
       display: flex; align-items: flex-start; gap: 8px;
       padding: 8px 10px; border: 1px solid #eee; border-radius: 6px; margin-bottom: 6px;
+      cursor: pointer; transition: background 0.12s, border-color 0.12s;
     }
     .proximite-item:last-child { margin-bottom: 0; }
+    .proximite-item:hover { background: #eef3f9; border-color: #b8cce0; }
     .proximite-dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; margin-top: 4px; }
     .dot-voirie { background: #e74c3c; }
     .dot-zone { background: #8e44ad; }
-    .proximite-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .dot-parcelle { background: #27ae60; }
+    .proximite-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
     .proximite-item .pnom { font-size: 13px; font-weight: 500; color: #333; }
     .proximite-item .pmeta { font-size: 11px; color: #888; }
+    .proximite-go { flex: 0 0 auto; color: #b0b8c4; font-size: 16px; align-self: center; }
+    .proximite-item:hover .proximite-go { color: #3498db; }
     /* Toggle overlay parcellaire cadastral (coin haut-gauche de la carte) */
     #cadastre-toggle {
       position: absolute; top: 10px; left: 10px; z-index: 5;
@@ -252,9 +257,16 @@ function searchAddress() {
   });
 }
 
+// Sélectionne un objet « à proximité » : recentre et force ce type d'objet comme principal
+function selectPoint(lon, lat, focus) {
+  map.flyTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 17) });
+  fetchFiche(lon, lat, focus);
+}
+
 // ---------- Fiche ----------
-async function fetchFiche(lon, lat) {
-  window.location.hash = `lon=${lon.toFixed(6)}&lat=${lat.toFixed(6)}`;
+async function fetchFiche(lon, lat, focus) {
+  const focusQs = focus ? `&focus=${focus}` : '';
+  window.location.hash = `lon=${lon.toFixed(6)}&lat=${lat.toFixed(6)}${focusQs}`;
   document.getElementById('loading').style.display = 'block';
 
   if (currentMarker) currentMarker.remove();
@@ -263,7 +275,7 @@ async function fetchFiche(lon, lat) {
     .addTo(map);
 
   try {
-    const data = await fetch(`/api/espace-public?lon=${lon}&lat=${lat}`).then(r => r.json());
+    const data = await fetch(`/api/espace-public?lon=${lon}&lat=${lat}${focusQs}`).then(r => r.json());
     renderFiche(data);
     renderGeometries(data.geometries, data.objet_principal && data.objet_principal.geom_ref);
   } catch (e) {
@@ -334,16 +346,20 @@ function renderFiche(d) {
   // À proximité — autres objets détectés (n'alimentent PAS la fiche principale)
   if (d.a_proximite?.length) {
     const items = d.a_proximite.map(p => {
-      const dot = p.type === 'voirie' ? 'dot-voirie' : 'dot-zone';
+      const dot = { voirie: 'dot-voirie', parcelle: 'dot-parcelle' }[p.type] || 'dot-zone';
       const name = p.nom || p.nature || p.type_libelle;
       // éviter de répéter la nature si elle sert déjà de nom (cas voirie sans nom BAN)
       const meta = [p.nature !== name ? p.nature : null, distLabel(p)].filter(Boolean).join(' · ');
-      return `<div class="proximite-item">
+      const pt = Array.isArray(p.point) ? p.point : null;
+      const onclick = pt ? `onclick="selectPoint(${pt[0]}, ${pt[1]}, '${p.type}')"` : '';
+      const title = pt ? 'title="Sélectionner cet objet"' : '';
+      return `<div class="proximite-item" ${onclick} ${title}>
         <span class="proximite-dot ${dot}"></span>
         <span class="proximite-body">
           <span class="pnom">${name}</span>
           <span class="pmeta">${meta}</span>
         </span>
+        ${pt ? '<span class="proximite-go">›</span>' : ''}
       </div>`;
     }).join('');
     html += `<div class="fiche-section">
@@ -405,7 +421,7 @@ map.on('load', () => {
     const lon = parseFloat(params.lon);
     const lat = parseFloat(params.lat);
     map.flyTo({ center: [lon, lat], zoom: 17 });
-    fetchFiche(lon, lat);
+    fetchFiche(lon, lat, params.focus || undefined);
   }
 });
 
