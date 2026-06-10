@@ -205,3 +205,9 @@ Chaque objet à proximité est cliquable et bascule la fiche dessus. Mécanisme 
 - Branche zone rendue **régime-aware** : si la zone repose sur une parcelle cadastrée, le
   propriétaire vient du DGFiP (ex: C.F.A. Futur O Sud → SCI Marseille City), sinon domaine public.
 - `focus` est répercuté dans le hash d'URL (partage d'une sélection précise).
+
+### État initial épuré (carte plein écran)
+La barre de recherche est sortie du panneau et **flotte sur la carte** (haut-gauche), avec un hint
+« ou cliquez sur la carte ». Le panneau de droite est **masqué** tant qu'aucun point n'est
+sélectionné (`#panel.open` ajouté au premier `fetchFiche`), donc la carte occupe tout l'écran. Un
+bouton `×` ferme le panneau et revient à l'état initial. Toggle cadastre déplacé en bas-gauche.

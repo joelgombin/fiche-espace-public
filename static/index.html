@@ -12,31 +12,50 @@
     #map { flex: 1; }
     #panel {
       width: 420px; min-width: 320px; max-width: 480px;
-      display: flex; flex-direction: column;
+      display: none; flex-direction: column; position: relative;
       background: #fff; border-left: 1px solid #ddd;
       overflow: hidden;
     }
-    #search-bar {
-      padding: 12px; background: #2c3e50; display: flex; gap: 8px; align-items: center;
+    #panel.open { display: flex; }
+    #panel-close {
+      position: absolute; top: 8px; right: 10px; z-index: 3;
+      width: 28px; height: 28px; border-radius: 50%;
+      background: rgba(255,255,255,0.92); border: 1px solid #ddd;
+      font-size: 18px; line-height: 1; color: #666; cursor: pointer;
     }
-    #search-bar input {
-      flex: 1; padding: 8px 12px; border-radius: 6px; border: none;
-      font-size: 14px; outline: none;
+    #panel-close:hover { background: #f0f0f0; color: #222; }
+    /* Barre de recherche flottante sur la carte */
+    #search-float {
+      position: absolute; top: 12px; left: 12px; z-index: 6;
+      width: min(380px, calc(100% - 24px));
     }
-    #search-bar button {
+    #search-row {
+      display: flex; gap: 6px; align-items: center;
+      background: #fff; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.20);
+      padding: 6px;
+    }
+    #search-row input {
+      flex: 1; padding: 8px 12px; border: none; font-size: 14px; outline: none; background: transparent;
+    }
+    #search-row button {
       padding: 8px 14px; background: #3498db; color: white;
       border: none; border-radius: 6px; cursor: pointer; font-size: 14px;
     }
-    #search-bar button:hover { background: #2980b9; }
+    #search-row button:hover { background: #2980b9; }
     #autocomplete {
-      position: absolute; top: 52px; left: 0; right: 70px;
-      background: white; border: 1px solid #ddd; border-radius: 0 0 6px 6px;
-      z-index: 10; max-height: 200px; overflow-y: auto;
+      margin-top: 4px; background: white; border: 1px solid #ddd; border-radius: 6px;
+      max-height: 240px; overflow-y: auto; box-shadow: 0 2px 10px rgba(0,0,0,0.20);
     }
+    #autocomplete:empty { display: none; }
     #autocomplete div {
       padding: 8px 12px; cursor: pointer; font-size: 13px;
     }
     #autocomplete div:hover { background: #f0f0f0; }
+    #search-hint {
+      display: inline-block; margin-top: 6px; font-size: 11px; color: #555;
+      background: rgba(255,255,255,0.88); padding: 3px 9px; border-radius: 10px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.12);
+    }
     #panel-content { flex: 1; overflow-y: auto; padding: 16px; }
     .placeholder {
       text-align: center; color: #888; padding: 40px 20px;
@@ -138,7 +157,7 @@
     .proximite-item:hover .proximite-go { color: #3498db; }
     /* Toggle overlay parcellaire cadastral (coin haut-gauche de la carte) */
     #cadastre-toggle {
-      position: absolute; top: 10px; left: 10px; z-index: 5;
+      position: absolute; bottom: 24px; left: 12px; z-index: 5;
       background: rgba(255,255,255,0.95); border: 1px solid #ddd; border-radius: 6px;
       padding: 7px 11px; box-shadow: 0 1px 4px rgba(0,0,0,0.15);
       font-size: 12px; color: #333; user-select: none;
@@ -154,6 +173,15 @@
 
 <div id="map"></div>
 
+<div id="search-float">
+  <div id="search-row">
+    <input type="text" id="search-input" placeholder="Saisir une adresse à Marseille…" autocomplete="off">
+    <button onclick="searchAddress()">↵</button>
+  </div>
+  <div id="autocomplete"></div>
+  <div id="search-hint">ou cliquez sur la carte</div>
+</div>
+
 <div id="cadastre-toggle">
   <label>
     <input type="checkbox" id="cadastre-cb" checked>
@@ -163,16 +191,8 @@
 </div>
 
 <div id="panel">
-  <div id="search-bar" style="position: relative;">
-    <input type="text" id="search-input" placeholder="Saisir une adresse à Marseille…" autocomplete="off">
-    <div id="autocomplete"></div>
-    <button onclick="searchAddress()">↵</button>
-  </div>
-  <div id="panel-content">
-    <div class="placeholder">
-      <strong>Cliquez sur la carte</strong><br>ou saisissez une adresse<br>pour afficher la fiche espace public
-    </div>
-  </div>
+  <button id="panel-close" onclick="closePanel()" title="Fermer">×</button>
+  <div id="panel-content"></div>
 </div>
 
 <div id="loading"><span class="spinner"></span> Interrogation des sources…</div>
@@ -263,10 +283,29 @@ function selectPoint(lon, lat, focus) {
   fetchFiche(lon, lat, focus);
 }
 
+// Affiche le panneau et masque le hint « cliquez sur la carte »
+function openPanel() {
+  document.getElementById('panel').classList.add('open');
+  document.getElementById('search-hint').style.display = 'none';
+}
+
+// Ferme le panneau, efface la sélection et revient à la carte plein écran
+function closePanel() {
+  document.getElementById('panel').classList.remove('open');
+  document.getElementById('search-hint').style.display = 'inline-block';
+  if (currentMarker) { currentMarker.remove(); currentMarker = null; }
+  ['parcelle-layer', 'troncon-layer', 'zone-layer'].forEach(id => {
+    if (map.getLayer(id)) map.removeLayer(id);
+    if (map.getSource(id)) map.removeSource(id);
+  });
+  history.replaceState(null, '', window.location.pathname + window.location.search);
+}
+
 // ---------- Fiche ----------
 async function fetchFiche(lon, lat, focus) {
   const focusQs = focus ? `&focus=${focus}` : '';
   window.location.hash = `lon=${lon.toFixed(6)}&lat=${lat.toFixed(6)}${focusQs}`;
+  openPanel();
   document.getElementById('loading').style.display = 'block';
 
   if (currentMarker) currentMarker.remove();
